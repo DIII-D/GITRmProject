@@ -11,6 +11,7 @@ from .helpers import *
 from .export import *
 import gmsh
 import math
+import numpy as np
 
 
 def make_flush_sample(sample):
@@ -36,6 +37,25 @@ def make_flush_sample(sample):
 
     else:
         raise TypeError(f"Sample type {type(sample)} is not allowed.")
+
+
+def check_samples_inside(samples: list[Object2D], dimes_shape: Disk, rtol: float = 1e-9):
+    """Raise if any sample boundary leaves the DiMES disk in the xy-plane: its hole would
+       be punched outside the DiMES top, giving an invalid (self-interfering) surface."""
+    gmsh.model.occ.synchronize()
+    cx, cy, _ = dimes_shape.center
+    for obj in samples:
+        tags = [obj.surface_tag] if isinstance(obj.surface_tag, int) else obj.surface_tag
+        r_max = 0.
+        for _, c in gmsh.model.getBoundary([(2, t) for t in tags], combined=False, oriented=False):
+            lo, hi = gmsh.model.getParametrizationBounds(1, abs(c))
+            pts = np.reshape(gmsh.model.getValue(1, abs(c), list(np.linspace(lo[0], hi[0], 9))), (-1, 3))
+            r_max = max(r_max, np.hypot(pts[:, 0] - cx, pts[:, 1] - cy).max())
+        if r_max > dimes_shape.r * (1 + rtol):
+            raise ValueError(
+                f"sample '{obj.label}' reaches {r_max:.4g} from the DiMES center ({cx:.4g}, {cy:.4g}), "
+                f"beyond the DiMES radius {dimes_shape.r:.4g}. Are samples and dimes_shape "
+                f"in the same frame (both shifted and scaled)?")
 
 
 def connect_surfaces(objects: list[Object2D]):
@@ -65,7 +85,9 @@ def build_dimes_domain(
     rot_axis: list[float] = None,
     angle: float = 0.,
     dimes_shape: Disk = None,
+    dimes_location: list[float] = [0., 0., 0.],
     L_tile: float = 6.,
+    L_frame: float = None,
     mesh: MeshConfig = None,
     GUI_geo: bool = False,
     GUI_msh: bool = True,
@@ -84,16 +106,31 @@ def build_dimes_domain(
     if rot_axis is None:
         rot_axis = [0., -1., 0.]
     if dimes_shape is None:
-        dimes_shape = Disk(2.5, [0., 0., 0.]).scale_position(scale=scale).scale_size(scale=scale)
+        dimes_shape = Disk(2.5, dimes_location).scale_position(scale=scale).scale_size(scale=scale)
 
     gmsh.initialize()
 
     ax, ay, az = rot_axis
 
-    # Tile
-    tile_obj = Object2D(Rectangle(L_tile, L_tile, [-L_tile / 2, -L_tile / 2, 0.]).scale_position(scale=scale).scale_size(scale=scale),
+    # Tile, centred on the DiMES head (dimes_shape.center is already scaled)
+    cx, cy, cz = dimes_shape.center
+    half = L_tile * scale / 2
+    tile_obj = Object2D(Rectangle(L_tile, L_tile, [cx - half, cy - half, cz]).scale_size(scale=scale),
     label = "tile")
     *_, tile_loop = rectangle_loop(*tile_obj.shape.ll, tile_obj.shape.width, tile_obj.shape.height)
+
+    # Optional square frame around the tile (outer side L_frame, same units as L_tile).
+    # Its hole is the tile's own outer loop, so frame and tile share edges (conformal seam).
+    frame_objs = []
+    if L_frame is not None:
+        if L_frame <= L_tile:
+            raise ValueError(f"L_frame ({L_frame}) must be larger than L_tile ({L_tile})")
+        half_frame = L_frame * scale / 2
+        frame_obj = Object2D(Rectangle(L_frame, L_frame, [cx - half_frame, cy - half_frame, cz]).scale_size(scale=scale),
+        label = "frame")
+        *_, frame_loop = rectangle_loop(*frame_obj.shape.ll, frame_obj.shape.width, frame_obj.shape.height)
+        frame_obj.surface_tag = gmsh.model.occ.addPlaneSurface([frame_loop, tile_loop])
+        frame_objs.append(frame_obj)
 
     # DiMES top-edge ellipse: once rotated, it lies on the vertical cylinder of radius r
     curve = truncated_cylinder_Ellipse(*dimes_shape.center, dimes_shape.r, ax, ay, angle)
@@ -125,6 +162,8 @@ def build_dimes_domain(
         inner_loops.append(loop)
         samples.append(obj)
 
+    check_samples_inside(samples, dimes_shape)
+
     # DiMES top surface with sample holes punched in
     dimes_top_obj = Object2D(shape=dimes_shape, label="dimes_top")
     dimes_top_obj.surface_tag = gmsh.model.occ.addPlaneSurface([dimes_outer_loop] + inner_loops)
@@ -144,9 +183,9 @@ def build_dimes_domain(
     # Connect DiMES top and samples (e.g. angled samples whose hole loop is a separate curve).
     # When tilted, the tile and side wall are left out: they share curves by construction, and
     # fragment would split the rim curves at the tangent touching point and break the ruled side.
-    connect_surfaces(([tile_obj] if angle == 0. else []) + [dimes_top_obj] + samples)
+    connect_surfaces(([tile_obj] + frame_objs if angle == 0. else []) + [dimes_top_obj] + samples)
 
-    objects = [tile_obj, dimes_top_obj] + samples
+    objects = [tile_obj] + frame_objs + [dimes_top_obj] + samples
 
     # DiMES side surface — only exists when the head is tilted
     if angle != 0.:
