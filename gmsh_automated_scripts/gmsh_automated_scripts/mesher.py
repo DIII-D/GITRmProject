@@ -88,6 +88,7 @@ def build_dimes_domain(
     dimes_location: list[float] = [0., 0., 0.],
     L_tile: float = 6.,
     L_frame: float = None,
+    dimes_min_height: float = 0.,
     mesh: MeshConfig = None,
     GUI_geo: bool = False,
     GUI_msh: bool = True,
@@ -95,6 +96,7 @@ def build_dimes_domain(
     save_msh: bool = False,
     save_output: bool = False,
     save_all: bool = False,
+    save_all_without: dict = None,
     save_npz: bool = None,
     save_ply: bool = False,
     ply_normals: bool = True,
@@ -173,7 +175,10 @@ def build_dimes_domain(
         cx, cy, cz = dimes_shape.center
         # lowest point of the rotated ellipse drops by (r/cos)*sin = r*tan; lift it back to cz.
         # Exact value instead of getBoundingBox, which OCC computes loosely.
-        dz = dimes_shape.r * abs(math.tan(angle))
+        # dimes_min_height (same units as L_tile) lifts the head further so the side wall is
+        # never shorter than it: with 0 the rim touches the tile at one point, where the side
+        # triangles collapse into the tile plane (degenerate, possibly facing down).
+        dz = dimes_shape.r * abs(math.tan(angle)) + dimes_min_height * scale
         all_surfaces = [(2, t) for o in [dimes_top_obj] + samples
                         for t in ([o.surface_tag] if isinstance(o.surface_tag, int) else o.surface_tag)]
         gmsh.model.occ.rotate(all_surfaces, cx, cy, cz, ax, ay, az, angle)
@@ -187,12 +192,19 @@ def build_dimes_domain(
 
     objects = [tile_obj] + frame_objs + [dimes_top_obj] + samples
 
+    # DiMES top rim (ellipse when tilted, circle when flat)
+    top_curve = find_rim_curve(dimes_top_obj.surface_tag, cx, cy, dimes_shape.r)
+
     # DiMES side surface — only exists when the head is tilted
     if angle != 0.:
-        top_curve = find_rim_curve(dimes_top_obj.surface_tag, cx, cy, dimes_shape.r)
         dimes_side_obj = Object2D(shape=dimes_shape, label="dimes_side")
         dimes_side_obj.surface_tag = truncated_cylinder_side(base_curve, top_curve)
         objects.append(dimes_side_obj)
+
+    # Rim curves for optional local refinement (MeshConfig.rim_size)
+    if mesh is None:
+        mesh = MeshConfig().scale_parameters(scale=scale)
+    mesh.rim_curves = [top_curve] + ([base_curve] if angle != 0. else [])
 
     component_surfaces = {
         obj.label: [obj.surface_tag] if isinstance(obj.surface_tag, int) else obj.surface_tag
@@ -208,6 +220,7 @@ def build_dimes_domain(
         save_msh=save_msh,
         save_output=save_output,
         save_all=save_all,
+        save_all_without=save_all_without,
         save_npz=save_npz,
         save_ply=save_ply,
         ply_normals=ply_normals,

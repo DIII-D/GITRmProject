@@ -162,6 +162,12 @@ class MeshConfig:
     element_order: int = 1                # Mesh.ElementOrder (2 = quadratic)
     optimize: bool = True                 # Mesh.Optimize
 
+    # --- local refinement around the DiMES rim (optional) -------------------
+    rim_size: Optional[float] = None      # element size on the rim; None = no refinement
+    rim_dist_min: float = 0.1             # rim_size is kept up to this distance from the rim
+    rim_dist_max: float = 0.5             # size grows linearly to size_max at this distance
+    rim_curves: list = field(default_factory=list, repr=False)  # rim curve tags, set by build_dimes_domain
+
     # --- escape hatch for any other Mesh.* option ---------------------------
     extra_options: dict = field(default_factory=dict)   # e.g. {"Mesh.Smoothing": 5}
 
@@ -176,16 +182,27 @@ class MeshConfig:
             raise ValueError("elements_per_2pi must be >= 0 (0 disables curvature sizing)")
         if self.element_order not in (1, 2):
             raise ValueError("element_order must be 1 (linear) or 2 (quadratic)")
-        
+        if self.rim_size is not None:
+            if not 0 < self.rim_size <= self.size_max:
+                raise ValueError(f"rim_size ({self.rim_size}) must be in (0, size_max={self.size_max}]")
+            if not 0 <= self.rim_dist_min < self.rim_dist_max:
+                raise ValueError(f"need 0 <= rim_dist_min ({self.rim_dist_min}) < rim_dist_max ({self.rim_dist_max})")
+
     def scale_parameters(self, scale):
         self.size_min *= scale
         self.size_max *= scale
+        if self.rim_size is not None:
+            self.rim_size *= scale
+        self.rim_dist_min *= scale
+        self.rim_dist_max *= scale
         return self
 
     def apply(self) -> None:
         """Push the settings onto the current gmsh model (call before generate())."""
         opt = gmsh.option.setNumber
-        opt("Mesh.MeshSizeMin", self.size_min)
+        refine = self.rim_size is not None and len(self.rim_curves) > 0
+        # the global minimum caps every size field, so it must allow rim_size
+        opt("Mesh.MeshSizeMin", min(self.size_min, self.rim_size) if refine else self.size_min)
         opt("Mesh.MeshSizeMax", self.size_max)
         opt("Mesh.MeshSizeFromCurvature", self.elements_per_2pi)
         opt("Mesh.ElementOrder", self.element_order)
@@ -196,6 +213,24 @@ class MeshConfig:
             opt("Mesh.Algorithm3D", self.algorithm_3d)
         for name, value in self.extra_options.items():
             opt(name, value)
+        if refine:
+            self._add_rim_field()
+
+    def _add_rim_field(self) -> None:
+        """Background size field: rim_size near the rim curves, size_max beyond rim_dist_max."""
+        fld = gmsh.model.mesh.field
+        dist = fld.add("Distance")
+        fld.setNumbers(dist, "CurvesList", self.rim_curves)
+        # distance is measured to points sampled along each curve: keep them finer than rim_size
+        longest = max(gmsh.model.occ.getMass(1, c) for c in self.rim_curves)
+        fld.setNumber(dist, "Sampling", max(100, math.ceil(2 * longest / self.rim_size)))
+        thr = fld.add("Threshold")
+        fld.setNumber(thr, "InField", dist)
+        fld.setNumber(thr, "SizeMin", self.rim_size)
+        fld.setNumber(thr, "SizeMax", self.size_max)
+        fld.setNumber(thr, "DistMin", self.rim_dist_min)
+        fld.setNumber(thr, "DistMax", self.rim_dist_max)
+        fld.setAsBackgroundMesh(thr)
 
     def generate(self) -> None:
         """Apply settings and mesh in one call."""

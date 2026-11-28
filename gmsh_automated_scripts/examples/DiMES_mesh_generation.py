@@ -27,7 +27,11 @@ labels = ["WEST_sample", "W_std_button", "W_coating"]
 # DiMES head (and the tile around it) must sit at the same location as the samples
 dimes_shape = Disk(2.5, dimes_location).scale_position(scale=scale).scale_size(scale=scale)
 
-L_tile = 10.  # tile side [cm]
+L_tile = 8.  # tile side [cm]
+
+# mesh sizes in cm (scaled to m): 2 mm elements, refined to 0.3 mm within 1 mm of the DiMES rim,
+# growing back to 2 mm at 5 mm from it
+mesh = MeshConfig(rim_size=0.03, rim_dist_min=0.1, rim_dist_max=0.5).scale_parameters(scale=scale)
 
 base_path = os.path.expanduser("~")
 
@@ -36,8 +40,10 @@ objects = build_dimes_domain(
     dimes_location=dimes_location,
     labels=labels,
     L_tile = L_tile,
-    L_frame = L_tile + 2,  # frame around the tile, 1 cm wide on each side
+    L_frame = L_tile + 4,  # frame around the tile, 2 cm wide on each side
     dimes_shape=dimes_shape,
+    mesh=mesh,
+    dimes_min_height=0.001,  # lift DiMES 10 um so its side wall never collapses into the tile plane
     rot_axis=[1., 0., 0.],
     angle=np.deg2rad(5),
     GUI_msh=True,
@@ -45,6 +51,7 @@ objects = build_dimes_domain(
     save_output=True,
     save_ply=True,
     save_all=True,
+    save_all_without={"all_wo_buffer": ["frame"]},  # everything except the frame (buffer)
     base_path = base_path,
     scale = scale
 )
