@@ -103,6 +103,7 @@ class AngledSample:
     height: float = 0.001
     angle: float = 10 * math.pi / 180
     z_cut: float = 0.025
+    rotation_vector: list[float] = field(default_factory=lambda: [-1., 0., 0.]) # default rotation about the x-axis
 
     def scale_size(self, scale: float) -> None:
         self.r *= scale

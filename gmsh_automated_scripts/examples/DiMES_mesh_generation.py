@@ -51,7 +51,7 @@ objects = build_dimes_domain(
     save_output=True,
     save_ply=True,
     save_all=True,
-    save_all_without={"all_wo_buffer": ["frame"]},  # everything except the frame (buffer)
+    save_all_without={"all_wo_frame": ["frame"]},  # everything except the frame (buffer)
     base_path = base_path,
     scale = scale
 )

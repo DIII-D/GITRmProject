@@ -240,7 +240,7 @@ def make_angled_sample(sample: Object2D):
     # 2. Tilted box cut
     box_tilt = occ.addBox(-2*shape.r, -2*shape.r, shape.height,
                            4*shape.r,  4*shape.r, dz + shape.z_cut + margin)
-    occ.rotate([(3, box_tilt)], 0, 0, shape.height, 0, 1, 0, -shape.angle) # rotate around Y-axis
+    occ.rotate([(3, box_tilt)], 0, 0, shape.height, *shape.rotation_vector, -shape.angle) # rotate around Y-axis
 
     # 3. Flat box cut
     box_flat = occ.addBox(-2*shape.r, -2*shape.r, z_flat,
@@ -292,9 +292,9 @@ def make_angled_sample(sample: Object2D):
     occ.synchronize()
 
     # 9. Build the hole loop explicitly — we already KNOW it's a circle of
-    #    radius shape.r at the sample center, sitting at z=0. No fishing.
-    cx, cy, _ = shape.center
-    bottom_circle = occ.addCircle(cx, cy, 0.0, shape.r)
+    #    radius shape.r at the sample center, in the DiMES plane z = cz. No fishing.
+    cx, cy, cz = shape.center
+    bottom_circle = occ.addCircle(cx, cy, cz, shape.r)
     bottom_loop   = occ.addCurveLoop([bottom_circle])
     occ.synchronize()
 
